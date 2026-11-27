@@ -3,6 +3,7 @@ package com.nvrsocial.glintwein.task.service;
 import com.nvrsocial.glintwein.activity.dto.TaskActivityResponse;
 import com.nvrsocial.glintwein.activity.enums.TaskActivityType;
 import com.nvrsocial.glintwein.activity.service.TaskActivityService;
+import com.nvrsocial.glintwein.common.dto.PageResponse;
 import com.nvrsocial.glintwein.common.exception.InvalidWorkspaceRequestException;
 import com.nvrsocial.glintwein.common.exception.ProjectNotFoundException;
 import com.nvrsocial.glintwein.common.exception.TaskNotFoundException;
@@ -23,15 +24,22 @@ import com.nvrsocial.glintwein.workspace.entity.WorkspaceMember;
 import com.nvrsocial.glintwein.workspace.enums.WorkspaceRole;
 import com.nvrsocial.glintwein.workspace.repository.WorkspaceMemberRepository;
 import com.nvrsocial.glintwein.workspace.service.WorkspaceAccessService;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.util.*;
 
 @Service
 public class TaskService {
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final Set<String> SORTABLE_FIELDS = Set.of("createdAt", "dueDate", "priority", "position");
+
     private final TaskRepository taskRepository;
     private final ProjectRepository projectRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
@@ -64,8 +72,11 @@ public class TaskService {
         TaskPriority priority = request.getPriority() != null ? request.getPriority() : TaskPriority.MEDIUM;
         int position = (int) taskRepository.countByProjectIdAndStatus(projectId, status);
 
-        Task task = taskRepository.save(new Task(project, request.getTitle().trim(), request.getDescription(), status, priority,
-                position, actor, assignee));
+        Task newTask = new Task(project, request.getTitle().trim(), request.getDescription(), status, priority,
+                position, actor, assignee);
+        newTask.setDueDate(request.getDueDate());
+
+        Task task = taskRepository.save(newTask);
 
         taskActivityService.record(task, actor, TaskActivityType.CREATED);
 
@@ -77,25 +88,37 @@ public class TaskService {
     }
 
     @Transactional(readOnly = true)
-    public List<TaskResponse> getTasks(Long workspaceId, Long projectId, Long currentUserId, TaskStatus status, TaskPriority priority, Long assigneeId) {
+    public PageResponse<TaskResponse> getTasks(Long workspaceId, Long projectId, Long currentUserId, TaskFilter filter, Pageable pageable) {
         workspaceAccessService.requireMember(workspaceId, currentUserId);
 
         findProject(workspaceId, projectId);
 
-        Specification<Task> specification = TaskSpecifications.inProject(projectId);
-        if (status != null) {
-            specification = specification.and(TaskSpecifications.hasStatus(status));
-        }
-        if (priority != null) {
-            specification = specification.and(TaskSpecifications.hasPriority(priority));
-        }
-        if (assigneeId != null) {
-            specification = specification.and(TaskSpecifications.hasAssignee(assigneeId));
+        if (filter.getDueBefore() != null && filter.getDueAfter() != null && filter.getDueAfter().isAfter(filter.getDueBefore())) {
+            throw new InvalidWorkspaceRequestException("dueAfter must not be later than dueBefore");
         }
 
-        Sort sort = status != null ? Sort.by("position") : Sort.by("createdAt", "id");
+        Specification<Task> specification = applyCommonFilters(TaskSpecifications.inProject(projectId), filter);
+        if (filter.getAssigneeId() != null) {
+            specification = specification.and(TaskSpecifications.hasAssignee(filter.getAssigneeId()));
+        }
+        if (filter.getDueBefore() != null) {
+            specification = specification.and(TaskSpecifications.dueOnOrBefore(filter.getDueBefore()));
+        }
+        if (filter.getDueAfter() != null) {
+            specification = specification.and(TaskSpecifications.dueOnOrAfter(filter.getDueAfter()));
+        }
 
-        return taskRepository.findAll(specification, sort).stream().map(taskMapper::toResponse).toList();
+        Sort defaultSort = filter.getStatus() != null ? Sort.by("position") : Sort.by("createdAt");
+
+        return findPage(specification, pageable, defaultSort);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<TaskResponse> getMyTasks(Long currentUserId, TaskFilter filter, Pageable pageable) {
+        Specification<Task> specification = TaskSpecifications.hasAssignee(currentUserId)
+                .and(TaskSpecifications.inWorkspacesOfMember(currentUserId));
+
+        return findPage(applyCommonFilters(specification, filter), pageable, Sort.by("createdAt"));
     }
 
     @Transactional(readOnly = true)
@@ -112,8 +135,15 @@ public class TaskService {
 
         Task task = requireTask(workspaceId, projectId, taskId);
 
-        if (request.getTitle() == null && request.getDescription() == null && request.getPriority() == null) {
-            throw new InvalidWorkspaceRequestException("Title, description or priority must be provided");
+        boolean clearDueDate = Boolean.TRUE.equals(request.getClearDueDate());
+
+        if (request.getTitle() == null && request.getDescription() == null && request.getPriority() == null
+                && request.getDueDate() == null && !clearDueDate) {
+            throw new InvalidWorkspaceRequestException("Title, description, priority or due date must be provided");
+        }
+
+        if (clearDueDate && request.getDueDate() != null) {
+            throw new InvalidWorkspaceRequestException("dueDate and clearDueDate cannot be used together");
         }
 
         if (request.getTitle() != null) {
@@ -137,6 +167,15 @@ public class TaskService {
         if (request.getPriority() != null && request.getPriority() != task.getPriority()) {
             taskActivityService.record(task, actor, TaskActivityType.PRIORITY_CHANGED, task.getPriority().name(), request.getPriority().name());
             task.setPriority(request.getPriority());
+        }
+
+        if (request.getDueDate() != null || clearDueDate) {
+            LocalDate dueDate = clearDueDate ? null : request.getDueDate();
+
+            if (!Objects.equals(dueDate, task.getDueDate())) {
+                taskActivityService.record(task, actor, TaskActivityType.DUE_DATE_CHANGED, dateToString(task.getDueDate()), dateToString(dueDate));
+                task.setDueDate(dueDate);
+            }
         }
 
         Task savedTask = taskRepository.saveAndFlush(task);
@@ -285,6 +324,42 @@ public class TaskService {
 
     private String idToString(Long id) {
         return id == null ? null : id.toString();
+    }
+
+    private String dateToString(LocalDate date) {
+        return date == null ? null : date.toString();
+    }
+
+    private Specification<Task> applyCommonFilters(Specification<Task> specification, TaskFilter filter) {
+        if (filter.getStatus() != null) {
+            specification = specification.and(TaskSpecifications.hasStatus(filter.getStatus()));
+        }
+        if (filter.getPriority() != null) {
+            specification = specification.and(TaskSpecifications.hasPriority(filter.getPriority()));
+        }
+        if (filter.getQ() != null && !filter.getQ().isBlank()) {
+            specification = specification.and(TaskSpecifications.containsText(filter.getQ().trim()));
+        }
+        if (Boolean.TRUE.equals(filter.getOverdue())) {
+            specification = specification.and(TaskSpecifications.overdue(LocalDate.now()));
+        }
+
+        return specification;
+    }
+
+    private PageResponse<TaskResponse> findPage(Specification<Task> specification, Pageable pageable, Sort defaultSort) {
+        Sort sort = pageable.getSort().isSorted() ? pageable.getSort() : defaultSort;
+
+        for (Sort.Order order : sort) {
+            if (!SORTABLE_FIELDS.contains(order.getProperty())) {
+                throw new InvalidWorkspaceRequestException("Sorting by '" + order.getProperty() + "' is not supported, use one of: createdAt, dueDate, priority, position");
+            }
+        }
+
+        Pageable pageRequest = PageRequest.of(pageable.getPageNumber(), Math.min(pageable.getPageSize(), MAX_PAGE_SIZE));
+        Page<Task> page = taskRepository.findAll(specification.and(TaskSpecifications.orderedBy(sort)), pageRequest);
+
+        return PageResponse.of(page, taskMapper::toResponse);
     }
 
     private List<Task> loadColumn(Long projectId, TaskStatus status) {

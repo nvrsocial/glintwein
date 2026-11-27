@@ -1,17 +1,22 @@
 package com.nvrsocial.glintwein.task.controller;
 
 import com.nvrsocial.glintwein.activity.dto.TaskActivityResponse;
+import com.nvrsocial.glintwein.common.dto.PageResponse;
 import com.nvrsocial.glintwein.task.dto.*;
 import com.nvrsocial.glintwein.task.enums.TaskPriority;
 import com.nvrsocial.glintwein.task.enums.TaskStatus;
 import com.nvrsocial.glintwein.task.service.TaskService;
 import jakarta.validation.Valid;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.LocalDate;
 import java.util.List;
 
 @RestController
@@ -34,10 +39,21 @@ public class TaskController {
     }
 
     @GetMapping("/tasks")
-    public ResponseEntity<List<TaskResponse>> getTasks(@PathVariable Long workspaceId, @PathVariable Long projectId, @RequestParam(required = false) TaskStatus status, @RequestParam(required = false) TaskPriority priority, @RequestParam(required = false) Long assigneeId, @AuthenticationPrincipal Jwt jwt) {
+    public ResponseEntity<PageResponse<TaskResponse>> getTasks(@PathVariable Long workspaceId, @PathVariable Long projectId,
+                                                               @RequestParam(required = false) TaskStatus status,
+                                                               @RequestParam(required = false) TaskPriority priority,
+                                                               @RequestParam(required = false) Long assigneeId,
+                                                               @RequestParam(required = false) String q,
+                                                               @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate dueBefore,
+                                                               @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate dueAfter,
+                                                               @RequestParam(required = false) Boolean overdue,
+                                                               @PageableDefault(size = 20) Pageable pageable,
+                                                               @AuthenticationPrincipal Jwt jwt) {
         Long userId = Long.valueOf(jwt.getSubject());
 
-        return ResponseEntity.ok(taskService.getTasks(workspaceId, projectId, userId, status, priority, assigneeId));
+        TaskFilter filter = new TaskFilter(status, priority, assigneeId, q, dueBefore, dueAfter, overdue);
+
+        return ResponseEntity.ok(taskService.getTasks(workspaceId, projectId, userId, filter, pageable));
     }
 
     @GetMapping("/tasks/{taskId}")

@@ -5,6 +5,8 @@ import jakarta.validation.constraints.Size;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.time.LocalDate;
+
 @Getter
 @Setter
 public class UpdateTaskRequest {
@@ -16,11 +18,21 @@ public class UpdateTaskRequest {
 
     private TaskPriority priority;
 
+    private LocalDate dueDate;
+
+    private Boolean clearDueDate;
+
     public UpdateTaskRequest() {}
 
     public UpdateTaskRequest(String title, String description, TaskPriority priority) {
         this.title = title;
         this.description = description;
         this.priority = priority;
+    }
+
+    public UpdateTaskRequest(String title, String description, TaskPriority priority, LocalDate dueDate, Boolean clearDueDate) {
+        this(title, description, priority);
+        this.dueDate = dueDate;
+        this.clearDueDate = clearDueDate;
     }
 }

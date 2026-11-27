@@ -7,6 +7,8 @@ import jakarta.validation.constraints.Size;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.time.LocalDate;
+
 @Getter
 @Setter
 
@@ -24,6 +26,8 @@ public class TaskRequest {
 
     private Long assigneeId;
 
+    private LocalDate dueDate;
+
     public TaskRequest() {
     }
 
@@ -33,5 +37,10 @@ public class TaskRequest {
         this.status = status;
         this.priority = priority;
         this.assigneeId = assigneeId;
+    }
+
+    public TaskRequest(String title, String description, TaskStatus status, TaskPriority priority, Long assigneeId, LocalDate dueDate) {
+        this(title, description, status, priority, assigneeId);
+        this.dueDate = dueDate;
     }
 }

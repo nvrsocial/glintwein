@@ -7,5 +7,6 @@ public enum TaskActivityType {
     PRIORITY_CHANGED,
     STATUS_CHANGED,
     ASSIGNEE_CHANGED,
+    DUE_DATE_CHANGED,
     COMMENT_ADDED
 }
